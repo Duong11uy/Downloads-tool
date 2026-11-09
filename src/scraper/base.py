@@ -66,16 +66,7 @@ class BaseScraperSession:
         self._httpx_client = None
         self._requests_session = None
 
-        # Auto-detect Cloudflare WARP proxy (127.0.0.1:40000) or Tor (127.0.0.1:9050)
         self.proxy = None
-        for port in [40000, 9050]:
-            try:
-                import socket
-                with socket.create_connection(("127.0.0.1", port), timeout=0.2):
-                    self.proxy = f"socks5://127.0.0.1:{port}"
-                    break
-            except Exception:
-                pass
 
     async def __aenter__(self):
         if self.use_curl:

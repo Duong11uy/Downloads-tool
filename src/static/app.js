@@ -49,102 +49,6 @@ document.addEventListener('DOMContentLoaded', () => {
     const filesList = document.getElementById('filesList');
     const refreshFilesBtn = document.getElementById('refreshFilesBtn');
 
-    // Cloudflare Cookie Modal Elements
-    const cookieSettingsBtn = document.getElementById('cookieSettingsBtn');
-    const cookieModal = document.getElementById('cookieModal');
-    const closeCookieModalBtn = document.getElementById('closeCookieModalBtn');
-    const cancelCookieModalBtn = document.getElementById('cancelCookieModalBtn');
-    const saveCookieBtn = document.getElementById('saveCookieBtn');
-    const clearCookieBtn = document.getElementById('clearCookieBtn');
-    const cookieInput = document.getElementById('cookieInput');
-    const cookieActiveDot = document.getElementById('cookieActiveDot');
-    const cookieStatusText = document.getElementById('cookieStatusText');
-    const sampleXtruyenBtn = document.getElementById('sampleXtruyenBtn');
-
-    // Check saved cookie state
-    async function checkSavedCookie() {
-        const localCookie = localStorage.getItem('cf_cookie') || '';
-        try {
-            const res = await fetch('/api/get_cookie?site=xtruyen.vn');
-            const data = await res.json();
-            if (data.has_cookie || localCookie) {
-                cookieActiveDot?.classList.remove('hidden');
-                if (cookieInput && (localCookie || data.cookie)) {
-                    cookieInput.value = localCookie || data.cookie;
-                }
-            } else {
-                cookieActiveDot?.classList.add('hidden');
-            }
-        } catch {
-            if (localCookie) {
-                cookieActiveDot?.classList.remove('hidden');
-                if (cookieInput) cookieInput.value = localCookie;
-            }
-        }
-    }
-    checkSavedCookie();
-
-    cookieSettingsBtn?.addEventListener('click', () => {
-        cookieModal?.classList.remove('hidden');
-        cookieInput?.focus();
-    });
-
-    const closeCookieModal = () => cookieModal?.classList.add('hidden');
-    closeCookieModalBtn?.addEventListener('click', closeCookieModal);
-    cancelCookieModalBtn?.addEventListener('click', closeCookieModal);
-    cookieModal?.addEventListener('click', (e) => {
-        if (e.target === cookieModal) closeCookieModal();
-    });
-
-    saveCookieBtn?.addEventListener('click', async () => {
-        const val = cookieInput?.value.trim() || '';
-        if (!val) {
-            alert('Vui lòng dán chuỗi cookie hoặc mã cf_clearance từ trình duyệt.');
-            return;
-        }
-        localStorage.setItem('cf_cookie', val);
-        try {
-            const res = await fetch('/api/save_cookie', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    site: 'xtruyen.vn',
-                    cookie: val,
-                    user_agent: navigator.userAgent
-                })
-            });
-            const data = await res.json();
-            if (data.success) {
-                cookieActiveDot?.classList.remove('hidden');
-                alert('Đã lưu Cookie thành công! Bây giờ bạn có thể phân tích và tải truyện bình thường.');
-                closeCookieModal();
-            } else {
-                throw new Error(data.detail || 'Lỗi lưu cookie');
-            }
-        } catch (e) {
-            alert('Lỗi lưu cookie: ' + e.message);
-        }
-    });
-
-    clearCookieBtn?.addEventListener('click', async () => {
-        localStorage.removeItem('cf_cookie');
-        if (cookieInput) cookieInput.value = '';
-        cookieActiveDot?.classList.add('hidden');
-        try {
-            await fetch('/api/save_cookie', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ site: 'xtruyen.vn', cookie: '', user_agent: '' })
-            });
-        } catch {}
-        alert('Đã xóa Cookie đã lưu.');
-    });
-
-    sampleXtruyenBtn?.addEventListener('click', () => {
-        novelUrlInput.value = 'https://xtruyen.vn/truyen/huyen-giam-tien-toc/';
-        analyzeBtn.click();
-    });
-
     let currentNovelData = null;
     let activeEventSource = null;
 
@@ -200,13 +104,11 @@ document.addEventListener('DOMContentLoaded', () => {
         progressCard.classList.add('hidden');
 
         try {
-            const savedCookie = localStorage.getItem('cf_cookie') || '';
             const resp = await fetch('/api/analyze', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                     url,
-                    cookie: savedCookie,
                     user_agent: navigator.userAgent
                 })
             });
@@ -244,19 +146,7 @@ document.addEventListener('DOMContentLoaded', () => {
             novelCard.scrollIntoView({ behavior: 'smooth' });
 
         } catch (err) {
-            const msg = err.message || '';
-            if (msg.includes('403') || msg.includes('Forbidden') || msg.includes('Cloudflare')) {
-                const openModal = confirm(
-                    'Trang web đang kích hoạt tường lửa Cloudflare (Lỗi 403 Forbidden).\n\n' +
-                    'Bạn có muốn mở bảng "Vượt Cloudflare" (có sẵn nút bấm 1-click tự copy Cookie, KHÔNG cần Inspect/F12) không?'
-                );
-                if (openModal) {
-                    cookieModal?.classList.remove('hidden');
-                    cookieInput?.focus();
-                }
-            } else {
-                alert('Lỗi: ' + msg);
-            }
+            alert('Lỗi: ' + (err.message || 'Không thể kết nối máy chủ'));
         } finally {
             analyzeBtn.disabled = false;
             analyzeLoader.classList.add('hidden');
@@ -295,7 +185,6 @@ document.addEventListener('DOMContentLoaded', () => {
         progressCard.scrollIntoView({ behavior: 'smooth' });
 
         try {
-            const savedCookie = localStorage.getItem('cf_cookie') || '';
             const resp = await fetch('/api/download', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
@@ -304,7 +193,6 @@ document.addEventListener('DOMContentLoaded', () => {
                     start_chapter: startChap,
                     end_chapter: endChap,
                     format: formatOption,
-                    cookie: savedCookie,
                     user_agent: navigator.userAgent
                 })
             });
