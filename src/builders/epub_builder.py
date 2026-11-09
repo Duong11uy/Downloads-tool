@@ -70,13 +70,15 @@ class EpubBuilder:
         novel_info: Dict[str, Any],
         chapters: List[Dict[str, Any]],
         cover_bytes: Optional[bytes] = None,
-        output_dir: Path = DOWNLOAD_DIR
+        output_dir: Path = DOWNLOAD_DIR,
+        part_num: Optional[int] = None,
+        total_parts: Optional[int] = None
     ) -> Path:
         output_dir.mkdir(parents=True, exist_ok=True)
-        title = novel_info.get("title", "Truyen").strip()
+        raw_title = novel_info.get("title", "Truyen").strip()
         author = novel_info.get("author", "Khong ro").strip()
 
-        # Determine chapter range for filename
+        # Determine chapter range for filename and title
         if chapters:
             first_idx = chapters[0].get("index", 1)
             last_idx = chapters[-1].get("index", first_idx)
@@ -84,8 +86,13 @@ class EpubBuilder:
         else:
             range_suffix = ""
 
-        filename_base = f"{title} {range_suffix}".strip() if range_suffix else title
-        safe_title = sanitize_filename(filename_base)
+        if part_num is not None:
+            part_str = f"Phần {part_num:02d}"
+            display_title = f"{raw_title} - {part_str} {range_suffix}".strip()
+        else:
+            display_title = f"{raw_title} {range_suffix}".strip() if range_suffix else raw_title
+
+        safe_title = sanitize_filename(display_title)
         epub_path = output_dir / f"{safe_title}.epub"
 
         book_id = f"urn:uuid:{uuid.uuid4()}"
@@ -191,7 +198,7 @@ class EpubBuilder:
         <meta name="dtb:totalPageCount" content="0"/>
         <meta name="dtb:maxPageNumber" content="0"/>
     </head>
-    <docTitle><text>{html.escape(title)}</text></docTitle>
+    <docTitle><text>{html.escape(display_title)}</text></docTitle>
     <docAuthor><text>{html.escape(author)}</text></docAuthor>
     <navMap>
         {ncx_points_str}
@@ -226,7 +233,7 @@ class EpubBuilder:
 <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="BookID">
     <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
         <dc:identifier id="BookID">{book_id}</dc:identifier>
-        <dc:title>{html.escape(title)}</dc:title>
+        <dc:title>{html.escape(display_title)}</dc:title>
         <dc:creator>{html.escape(author)}</dc:creator>
         <dc:language>vi</dc:language>
         <meta property="dcterms:modified">{modified_date}</meta>
@@ -242,3 +249,38 @@ class EpubBuilder:
             zip_file.writestr("OEBPS/content.opf", opf_content)
 
         return epub_path
+
+    @staticmethod
+    def build_multi_parts(
+        novel_info: Dict[str, Any],
+        chapters: List[Dict[str, Any]],
+        cover_bytes: Optional[bytes] = None,
+        output_dir: Path = DOWNLOAD_DIR,
+        chunk_size: int = 50
+    ) -> List[Path]:
+        """
+        Split chapters into multiple EPUB volumes/parts (each chunk_size chapters, default 50).
+        Returns a list of Paths to generated EPUB files.
+        """
+        if not chapters:
+            return []
+
+        if chunk_size <= 0:
+            return [EpubBuilder.build(novel_info, chapters, cover_bytes, output_dir)]
+
+        chunks = [chapters[i:i + chunk_size] for i in range(0, len(chapters), chunk_size)]
+        total_parts = len(chunks)
+
+        generated_epubs: List[Path] = []
+        for idx, chunk in enumerate(chunks, start=1):
+            part_path = EpubBuilder.build(
+                novel_info=novel_info,
+                chapters=chunk,
+                cover_bytes=cover_bytes,
+                output_dir=output_dir,
+                part_num=idx,
+                total_parts=total_parts
+            )
+            generated_epubs.append(part_path)
+
+        return generated_epubs

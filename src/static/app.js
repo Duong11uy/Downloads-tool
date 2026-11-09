@@ -434,6 +434,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const isEpub = f.format === 'epub';
             const isZip = f.format === 'zip';
             const isTxt = f.format === 'txt';
+            const isEpubBundle = f.is_epub_bundle;
             const sizeStr = formatFileSize(f.size);
 
             const btn = document.createElement('a');
@@ -444,10 +445,19 @@ document.addEventListener('DOMContentLoaded', () => {
             let colorClass = 'from-emerald-600 to-teal-600';
             let labelText = `Tải ${f.name}`;
 
-            if (isEpub) {
+            if (isEpubBundle) {
+                icon = 'fa-box-archive';
+                colorClass = 'from-indigo-600 via-purple-600 to-pink-600 ring-2 ring-purple-400 font-bold';
+                labelText = `⚡ Tải trọn bộ EPUB (${f.count || ''} phần .zip)`;
+            } else if (isEpub) {
                 icon = 'fa-book';
                 colorClass = 'from-purple-600 to-indigo-600';
-                labelText = `Tải EPUB (Kindle)`;
+                const matchPart = f.name.match(/(Phần\s*\d+[^.]*)/i);
+                if (matchPart) {
+                    labelText = `Tải EPUB ${matchPart[1]}`;
+                } else {
+                    labelText = `Tải EPUB (Kindle)`;
+                }
             } else if (isTxt) {
                 icon = 'fa-file-lines';
                 colorClass = 'from-emerald-600 to-teal-600';
@@ -459,13 +469,14 @@ document.addEventListener('DOMContentLoaded', () => {
             }
 
             btn.className = `px-5 py-3 rounded-xl bg-gradient-to-r ${colorClass} text-white font-medium text-sm flex items-center gap-2 shadow-sm hover:opacity-95 active:scale-95 transition`;
-            btn.innerHTML = `<i class="fa-solid ${icon}"></i> ${labelText} (${sizeStr})`;
+            btn.innerHTML = `<i class="fa-solid ${icon}"></i> <span>${labelText}</span> <span class="text-xs opacity-90">(${sizeStr})</span>`;
             downloadButtonsList.appendChild(btn);
         });
 
-        // Auto trigger download for completed file
+        // Auto trigger download for completed file (favor bundle zip or single file)
         setTimeout(() => {
-            const downloadable = files.find(f => f.format === 'epub' || f.format === 'txt');
+            const bundleZip = files.find(f => f.is_epub_bundle);
+            const downloadable = bundleZip || (files.length === 1 ? files[0] : null);
             if (downloadable && downloadable.url) {
                 const autoA = document.createElement('a');
                 autoA.href = downloadable.url;
@@ -507,11 +518,15 @@ document.addEventListener('DOMContentLoaded', () => {
                     const chapterStr = f.chapter_count ? `${f.chapter_count} chương lẻ` : '';
                     const sizeStr = formatFileSize(f.size);
                     const badges = [];
-                    if (f.has_epub) badges.push(`<span class="px-2 py-0.5 rounded text-[11px] font-semibold bg-purple-100 text-purple-700 dark:bg-purple-900/40 dark:text-purple-300">EPUB (${formatFileSize(f.epub_size)})</span>`);
+                    if (f.has_epub) {
+                        const epubText = f.epub_count && f.epub_count > 1 ? `EPUB (${f.epub_count} phần)` : `EPUB (${formatFileSize(f.epub_size)})`;
+                        badges.push(`<span class="px-2 py-0.5 rounded text-[11px] font-semibold bg-purple-100 text-purple-700 dark:bg-purple-900/40 dark:text-purple-300">${epubText}</span>`);
+                    }
                     if (f.has_txt) badges.push(`<span class="px-2 py-0.5 rounded text-[11px] font-semibold bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300">TXT Gộp (${formatFileSize(f.txt_size)})</span>`);
                     if (chapterStr) badges.push(`<span class="px-2 py-0.5 rounded text-[11px] font-medium bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300">${chapterStr}</span>`);
 
-                    const btnEpub = `<a href="${f.epub_url}" download class="px-3 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-700 text-white font-medium text-xs flex items-center gap-1.5 shadow-sm transition" title="Tải EPUB gộp"><i class="fa-solid fa-book"></i> EPUB</a>`;
+                    const epubLabel = f.epub_count && f.epub_count > 1 ? `EPUB (${f.epub_count} phần)` : 'EPUB';
+                    const btnEpub = `<a href="${f.epub_url}" download class="px-3 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-700 text-white font-medium text-xs flex items-center gap-1.5 shadow-sm transition" title="Tải EPUB (Trọn bộ)"><i class="fa-solid fa-book"></i> ${epubLabel}</a>`;
                     const btnTxt = `<a href="${f.txt_url}" download class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-medium text-xs flex items-center gap-1.5 shadow-sm transition" title="Tải TXT 1 file gộp"><i class="fa-solid fa-file-lines"></i> TXT Gộp</a>`;
                     const btnZip = f.has_chapters ? `<a href="${f.zip_url}" download class="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-medium text-xs flex items-center gap-1.5 shadow-sm transition" title="Tải ZIP các chương lẻ"><i class="fa-solid fa-file-zipper"></i> ZIP lẻ</a>` : '';
 

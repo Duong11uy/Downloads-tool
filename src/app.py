@@ -307,10 +307,13 @@ if FASTAPI_AVAILABLE:
             return int(m.group(1)) if m else 999999
         
         sorted_files = sorted(txt_files, key=extract_idx)
-        epub_file = folder_path / f"{safe_name}.epub"
         latest_mtime = max(f.stat().st_mtime for f in sorted_files)
         
-        if not epub_file.exists() or epub_file.stat().st_mtime < latest_mtime:
+        existing_epubs = sorted([f for f in folder_path.glob("*.epub") if f.is_file()], key=lambda x: x.name)
+        existing_zips = [f for f in folder_path.glob("*.zip") if f.is_file() and "epub" in f.name.lower()]
+        
+        need_rebuild = not existing_epubs or max(f.stat().st_mtime for f in existing_epubs) < latest_mtime
+        if need_rebuild:
             chapters = []
             for tf in sorted_files:
                 idx = extract_idx(tf)
@@ -318,14 +321,40 @@ if FASTAPI_AVAILABLE:
                 if ch:
                     chapters.append(ch)
             novel_info = {"title": safe_name, "author": "Không rõ"}
-            EpubBuilder.build(novel_info, chapters, cover_bytes=None, output_dir=folder_path)
+            existing_epubs = EpubBuilder.build_multi_parts(novel_info, chapters, cover_bytes=None, output_dir=folder_path, chunk_size=50)
             
-        ascii_name = re.sub(r'[^\x20-\x7E]', '_', epub_file.name)
-        encoded_name = quote(epub_file.name)
+            if len(existing_epubs) > 1:
+                zip_name = f"{safe_name} - Trọn bộ EPUB ({len(existing_epubs)} phần).zip"
+                epub_zip = folder_path / zip_name
+                import zipfile
+                with zipfile.ZipFile(epub_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                    for ep in existing_epubs:
+                        zf.write(ep, arcname=ep.name)
+                existing_zips = [epub_zip]
+        
+        if len(existing_epubs) > 1:
+            bundle = existing_zips[0] if existing_zips else None
+            if not bundle:
+                zip_name = f"{safe_name} - Trọn bộ EPUB ({len(existing_epubs)} phần).zip"
+                bundle = folder_path / zip_name
+                import zipfile
+                with zipfile.ZipFile(bundle, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                    for ep in existing_epubs:
+                        zf.write(ep, arcname=ep.name)
+            target_file = bundle
+            media_type = "application/zip"
+        elif existing_epubs:
+            target_file = existing_epubs[0]
+            media_type = "application/epub+zip"
+        else:
+            raise HTTPException(status_code=400, detail="Không có file EPUB nào được tạo.")
+            
+        ascii_name = re.sub(r'[^\x20-\x7E]', '_', target_file.name)
+        encoded_name = quote(target_file.name)
         headers = {
             "Content-Disposition": f'attachment; filename="{ascii_name}"; filename*=UTF-8\'\'{encoded_name}'
         }
-        return FileResponse(path=epub_file, media_type="application/epub+zip", headers=headers)
+        return FileResponse(path=target_file, media_type=media_type, headers=headers)
 
     @app.get("/api/export_zip/{folder_name}")
     async def export_folder_as_zip(folder_name: str):
@@ -358,7 +387,8 @@ if FASTAPI_AVAILABLE:
             for entry in sorted(DOWNLOAD_DIR.iterdir(), key=os.path.getmtime, reverse=True):
                 if entry.is_dir() and not entry.name.startswith("."):
                     story_name = entry.name
-                    epubs = [f for f in entry.glob("*.epub") if f.is_file()]
+                    epubs = sorted([f for f in entry.glob("*.epub") if f.is_file()], key=lambda x: x.name)
+                    epub_zips = [f for f in entry.glob("*.zip") if f.is_file() and "epub" in f.name.lower()]
                     chapter_files = [f for f in entry.glob("*.txt") if f.is_file() and re.match(r"^(?:chương|chuong)\s*\d+", f.stem, re.IGNORECASE)]
                     merged_txts = [f for f in entry.glob("*.txt") if f.is_file() and not re.match(r"^(?:chương|chuong)\s*\d+", f.stem, re.IGNORECASE)]
                     
@@ -372,9 +402,11 @@ if FASTAPI_AVAILABLE:
                         "mtime": latest_mtime,
                         "chapter_count": len(chapter_files),
                         "has_epub": len(epubs) > 0,
+                        "epub_count": len(epubs),
                         "epub_name": epubs[0].name if epubs else None,
                         "epub_size": epubs[0].stat().st_size if epubs else None,
-                        "epub_url": f"/api/files/{quote(story_name)}/{quote(epubs[0].name)}" if epubs else f"/api/export_epub/{quote(story_name)}",
+                        "epub_url": f"/api/files/{quote(story_name)}/{quote(epub_zips[0].name)}" if epub_zips else (f"/api/files/{quote(story_name)}/{quote(epubs[0].name)}" if epubs else f"/api/export_epub/{quote(story_name)}"),
+                        "epubs": [{"name": f.name, "size": f.stat().st_size, "url": f"/api/files/{quote(story_name)}/{quote(f.name)}"} for f in epubs],
                         "has_txt": len(merged_txts) > 0,
                         "txt_name": merged_txts[0].name if merged_txts else None,
                         "txt_size": merged_txts[0].stat().st_size if merged_txts else None,

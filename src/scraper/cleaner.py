@@ -22,6 +22,28 @@ NOISE_PATTERNS = [
 
 COMPILED_NOISE = [re.compile(p, re.IGNORECASE) for p in NOISE_PATTERNS]
 
+SEPARATOR_CHARS = set("-—–*=_~#+•★✦✧·/\\|")
+
+
+def is_divider_or_separator(text: str) -> bool:
+    """
+    Detect if text is merely a divider / separator line of repeated special characters,
+    such as '-------------', '**********', '=== === ===', '- - - -', '.........', etc.
+    Does not drop dialogue lines with quotes or standard ellipses like '...' or '"..."'.
+    """
+    if not text:
+        return False
+    compact = re.sub(r"\s+", "", text)
+    if not compact:
+        return False
+    # 3 or more separator characters like ---, ***, ===, ~~~, ___, etc.
+    if len(compact) >= 3 and all(c in SEPARATOR_CHARS for c in compact):
+        return True
+    # 5 or more dots used as a divider line (e.g. .............)
+    if len(compact) >= 5 and all(c == "." for c in compact):
+        return True
+    return False
+
 
 def sanitize_filename(name: str, max_length: int = 120) -> str:
     """
@@ -52,6 +74,10 @@ def clean_text_paragraph(text: str) -> str:
     # Replace weird spaces and tabs
     text = text.replace("\u00a0", " ").replace("\u3000", " ")
     text = re.sub(r"[ \t]+", " ", text).strip()
+    
+    # Check if this paragraph is a separator/divider line of special characters (e.g. -------------, **********)
+    if is_divider_or_separator(text):
+        return ""
     
     # Check against noise patterns
     for pat in COMPILED_NOISE:

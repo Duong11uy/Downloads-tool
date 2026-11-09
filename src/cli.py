@@ -102,8 +102,9 @@ async def main_cli():
             print(f"[✔] Đã tạo file TXT:  {txt_path}")
 
         if args.format in ["epub", "both"]:
-            epub_path = EpubBuilder.build(info, ordered_chapters, cover_bytes, DOWNLOAD_DIR)
-            print(f"[✔] Đã tạo file EPUB: {epub_path}")
+            epub_paths = EpubBuilder.build_multi_parts(info, ordered_chapters, cover_bytes, DOWNLOAD_DIR, chunk_size=50)
+            for ep in epub_paths:
+                print(f"[✔] Đã tạo file EPUB: {ep}")
 
         print("[✔] Hoàn thành xuất sắc!")
 
