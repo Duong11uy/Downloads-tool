@@ -57,6 +57,146 @@ def sanitize_user_agent(ua: Optional[str]) -> str:
         return DEFAULT_USER_AGENT
     return ua
 
+
+def _extract_chapter_idx(p: Path) -> int:
+    m = re.search(r"(?:chương|chuong)\s*(\d+)", p.stem, re.IGNORECASE)
+    return int(m.group(1)) if m else 999999
+
+
+def _get_chapter_txt_files(folder_path: Path, fallback_all: bool = False) -> list[Path]:
+    txt_files = [
+        tf for tf in folder_path.glob("*.txt")
+        if tf.is_file() and re.match(r"^(?:chương|chuong)\s*\d+", tf.stem, re.IGNORECASE)
+    ]
+    if not txt_files and fallback_all:
+        txt_files = [tf for tf in folder_path.glob("*.txt") if tf.is_file()]
+    return sorted(txt_files, key=_extract_chapter_idx)
+
+
+def _build_merged_txt(folder_name: str) -> Path:
+    safe_name = unquote(folder_name).strip()
+    folder_path = DOWNLOAD_DIR / safe_name
+    if not folder_path.exists() or not folder_path.is_dir():
+        raise FileNotFoundError("Thư mục truyện không tồn tại")
+
+    sorted_files = _get_chapter_txt_files(folder_path, fallback_all=True)
+    if not sorted_files:
+        raise ValueError("Không có chương txt nào trong thư mục")
+
+    merged_file = folder_path / f"{safe_name}.txt"
+    latest_mtime = max(f.stat().st_mtime for f in sorted_files)
+    if not merged_file.exists() or merged_file.stat().st_mtime < latest_mtime:
+        with open(merged_file, "w", encoding="utf-8") as out:
+            for i, tf in enumerate(sorted_files):
+                content = tf.read_text(encoding="utf-8", errors="replace").strip()
+                if content:
+                    if i > 0:
+                        out.write("\n\n\n")
+                    out.write(content + "\n")
+    return merged_file
+
+
+def _build_merged_epub(folder_name: str) -> Path:
+    safe_name = unquote(folder_name).strip()
+    folder_path = DOWNLOAD_DIR / safe_name
+    if not folder_path.exists() or not folder_path.is_dir():
+        raise FileNotFoundError("Thư mục truyện không tồn tại")
+
+    sorted_files = _get_chapter_txt_files(folder_path, fallback_all=False)
+    if not sorted_files:
+        raise ValueError("Không có chương txt nào trong thư mục để tạo EPUB")
+
+    latest_mtime = max(f.stat().st_mtime for f in sorted_files)
+    merged_epubs = sorted(
+        [f for f in folder_path.glob("*.epub") if f.is_file() and not re.search(r"Phần\s*\d+", f.name, re.IGNORECASE)],
+        key=lambda x: x.stat().st_mtime,
+        reverse=True,
+    )
+
+    if not merged_epubs or merged_epubs[0].stat().st_mtime < latest_mtime:
+        chapters = []
+        for tf in sorted_files:
+            ch = TxtBuilder.read_chapter_from_file(tf, _extract_chapter_idx(tf))
+            if ch:
+                chapters.append(ch)
+        novel_info = {"title": safe_name, "author": "Không rõ"}
+        return EpubBuilder.build(novel_info, chapters, cover_bytes=None, output_dir=folder_path, chunk_size=50)
+    return merged_epubs[0]
+
+
+def _build_chapters_zip(folder_name: str) -> Path:
+    import zipfile
+    safe_name = unquote(folder_name).strip()
+    folder_path = DOWNLOAD_DIR / safe_name
+    if not folder_path.exists() or not folder_path.is_dir():
+        raise FileNotFoundError("Thư mục truyện không tồn tại")
+
+    txt_files = _get_chapter_txt_files(folder_path, fallback_all=True)
+    zip_file = folder_path / f"{safe_name} (chương lẻ).zip"
+    with zipfile.ZipFile(zip_file, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for tf in txt_files:
+            zf.write(tf, arcname=tf.name)
+    return zip_file
+
+
+def _list_download_files() -> list:
+    results = []
+    if not DOWNLOAD_DIR.exists():
+        return results
+    for entry in sorted(DOWNLOAD_DIR.iterdir(), key=os.path.getmtime, reverse=True):
+        if entry.is_dir() and not entry.name.startswith("."):
+            story_name = entry.name
+            epubs = sorted(
+                [f for f in entry.glob("*.epub") if f.is_file() and not re.search(r"Phần\s*\d+", f.name, re.IGNORECASE)],
+                key=lambda x: x.stat().st_mtime,
+                reverse=True,
+            )
+            chapter_files = _get_chapter_txt_files(entry, fallback_all=False)
+            merged_txts = [
+                f for f in entry.glob("*.txt")
+                if f.is_file() and not re.match(r"^(?:chương|chuong)\s*\d+", f.stem, re.IGNORECASE)
+            ]
+            total_size = sum(f.stat().st_size for f in entry.iterdir() if f.is_file())
+            latest_mtime = entry.stat().st_mtime
+
+            results.append({
+                "name": story_name,
+                "format": "story",
+                "size": total_size,
+                "mtime": latest_mtime,
+                "chapter_count": len(chapter_files),
+                "has_epub": len(epubs) > 0,
+                "epub_count": 1 if epubs else 0,
+                "epub_name": epubs[0].name if epubs else None,
+                "epub_size": epubs[0].stat().st_size if epubs else None,
+                "epub_url": f"/api/files/{quote(story_name)}/{quote(epubs[0].name)}" if epubs else f"/api/export_epub/{quote(story_name)}",
+                "epubs": [{"name": f.name, "size": f.stat().st_size, "url": f"/api/files/{quote(story_name)}/{quote(f.name)}"} for f in epubs],
+                "has_txt": len(merged_txts) > 0,
+                "txt_name": merged_txts[0].name if merged_txts else None,
+                "txt_size": merged_txts[0].stat().st_size if merged_txts else None,
+                "txt_url": f"/api/files/{quote(story_name)}/{quote(merged_txts[0].name)}" if merged_txts else f"/api/export_txt/{quote(story_name)}",
+                "has_chapters": len(chapter_files) > 0,
+                "zip_url": f"/api/export_zip/{quote(story_name)}",
+            })
+        elif entry.is_file() and entry.suffix.lower() in [".epub", ".txt", ".zip"]:
+            stat = entry.stat()
+            results.append({
+                "name": entry.name,
+                "format": entry.suffix.lstrip(".").lower(),
+                "size": stat.st_size,
+                "mtime": stat.st_mtime,
+                "url": f"/api/files/{quote(entry.name)}",
+            })
+    return results
+
+
+def _content_disposition_headers(filename: str) -> dict:
+    ascii_name = re.sub(r'[^\x20-\x7E]', '_', filename)
+    encoded_name = quote(filename)
+    return {
+        "Content-Disposition": f'attachment; filename="{ascii_name}"; filename*=UTF-8\'\'{encoded_name}'
+    }
+
 task_manager = TaskManager()
 
 # Check if FastAPI and Uvicorn are available
@@ -254,176 +394,35 @@ if FASTAPI_AVAILABLE:
 
     @app.get("/api/export_txt/{folder_name}")
     async def export_folder_as_txt(folder_name: str):
-        safe_name = unquote(folder_name).strip()
-        folder_path = DOWNLOAD_DIR / safe_name
-        if not folder_path.exists() or not folder_path.is_dir():
-            raise HTTPException(status_code=404, detail="Thư mục truyện không tồn tại")
-        
-        # Look for chapter txt files
-        txt_files = [tf for tf in folder_path.glob("*.txt") if tf.is_file() and re.match(r"^(?:chương|chuong)\s*\d+", tf.stem, re.IGNORECASE)]
-        if not txt_files:
-            txt_files = [tf for tf in folder_path.glob("*.txt") if tf.is_file()]
-        if not txt_files:
-            raise HTTPException(status_code=400, detail="Không có chương txt nào trong thư mục")
-        
-        def extract_idx(p: Path):
-            m = re.search(r"(?:chương|chuong)\s*(\d+)", p.stem, re.IGNORECASE)
-            return int(m.group(1)) if m else 999999
-        
-        sorted_files = sorted(txt_files, key=extract_idx)
-        # Always save merged file directly into the story's own folder
-        merged_file = folder_path / f"{safe_name}.txt"
-        
-        latest_mtime = max(f.stat().st_mtime for f in sorted_files)
-        if not merged_file.exists() or merged_file.stat().st_mtime < latest_mtime:
-            with open(merged_file, "w", encoding="utf-8") as out:
-                for i, tf in enumerate(sorted_files):
-                    content = tf.read_text(encoding="utf-8", errors="replace").strip()
-                    if content:
-                        if i > 0:
-                            out.write("\n\n\n")
-                        out.write(content + "\n")
-        
-        ascii_name = re.sub(r'[^\x20-\x7E]', '_', merged_file.name)
-        encoded_name = quote(merged_file.name)
-        headers = {
-            "Content-Disposition": f'attachment; filename="{ascii_name}"; filename*=UTF-8\'\'{encoded_name}'
-        }
-        return FileResponse(path=merged_file, media_type="text/plain; charset=utf-8", headers=headers)
+        try:
+            merged_file = _build_merged_txt(folder_name)
+        except FileNotFoundError as e:
+            raise HTTPException(status_code=404, detail=str(e))
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        return FileResponse(path=merged_file, media_type="text/plain; charset=utf-8", headers=_content_disposition_headers(merged_file.name))
 
     @app.get("/api/export_epub/{folder_name}")
     async def export_folder_as_epub(folder_name: str):
-        safe_name = unquote(folder_name).strip()
-        folder_path = DOWNLOAD_DIR / safe_name
-        if not folder_path.exists() or not folder_path.is_dir():
-            raise HTTPException(status_code=404, detail="Thư mục truyện không tồn tại")
-        
-        txt_files = [tf for tf in folder_path.glob("*.txt") if tf.is_file() and re.match(r"^(?:chương|chuong)\s*\d+", tf.stem, re.IGNORECASE)]
-        if not txt_files:
-            raise HTTPException(status_code=400, detail="Không có chương txt nào trong thư mục để tạo EPUB")
-        
-        def extract_idx(p: Path):
-            m = re.search(r"(?:chương|chuong)\s*(\d+)", p.stem, re.IGNORECASE)
-            return int(m.group(1)) if m else 999999
-        
-        sorted_files = sorted(txt_files, key=extract_idx)
-        latest_mtime = max(f.stat().st_mtime for f in sorted_files)
-        
-        existing_epubs = sorted([f for f in folder_path.glob("*.epub") if f.is_file()], key=lambda x: x.name)
-        existing_zips = [f for f in folder_path.glob("*.zip") if f.is_file() and "epub" in f.name.lower()]
-        
-        need_rebuild = not existing_epubs or max(f.stat().st_mtime for f in existing_epubs) < latest_mtime
-        if need_rebuild:
-            chapters = []
-            for tf in sorted_files:
-                idx = extract_idx(tf)
-                ch = TxtBuilder.read_chapter_from_file(tf, idx)
-                if ch:
-                    chapters.append(ch)
-            novel_info = {"title": safe_name, "author": "Không rõ"}
-            existing_epubs = EpubBuilder.build_multi_parts(novel_info, chapters, cover_bytes=None, output_dir=folder_path, chunk_size=50)
-            
-            if len(existing_epubs) > 1:
-                zip_name = f"{safe_name} - Trọn bộ EPUB ({len(existing_epubs)} phần).zip"
-                epub_zip = folder_path / zip_name
-                import zipfile
-                with zipfile.ZipFile(epub_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-                    for ep in existing_epubs:
-                        zf.write(ep, arcname=ep.name)
-                existing_zips = [epub_zip]
-        
-        if len(existing_epubs) > 1:
-            bundle = existing_zips[0] if existing_zips else None
-            if not bundle:
-                zip_name = f"{safe_name} - Trọn bộ EPUB ({len(existing_epubs)} phần).zip"
-                bundle = folder_path / zip_name
-                import zipfile
-                with zipfile.ZipFile(bundle, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-                    for ep in existing_epubs:
-                        zf.write(ep, arcname=ep.name)
-            target_file = bundle
-            media_type = "application/zip"
-        elif existing_epubs:
-            target_file = existing_epubs[0]
-            media_type = "application/epub+zip"
-        else:
-            raise HTTPException(status_code=400, detail="Không có file EPUB nào được tạo.")
-            
-        ascii_name = re.sub(r'[^\x20-\x7E]', '_', target_file.name)
-        encoded_name = quote(target_file.name)
-        headers = {
-            "Content-Disposition": f'attachment; filename="{ascii_name}"; filename*=UTF-8\'\'{encoded_name}'
-        }
-        return FileResponse(path=target_file, media_type=media_type, headers=headers)
+        try:
+            target_file = _build_merged_epub(folder_name)
+        except FileNotFoundError as e:
+            raise HTTPException(status_code=404, detail=str(e))
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        return FileResponse(path=target_file, media_type="application/epub+zip", headers=_content_disposition_headers(target_file.name))
 
     @app.get("/api/export_zip/{folder_name}")
     async def export_folder_as_zip(folder_name: str):
-        safe_name = unquote(folder_name).strip()
-        folder_path = DOWNLOAD_DIR / safe_name
-        if not folder_path.exists() or not folder_path.is_dir():
-            raise HTTPException(status_code=404, detail="Thư mục không tồn tại")
-        
-        zip_file = folder_path / f"{safe_name} (chương lẻ).zip"
-        import zipfile
-        txt_files = [tf for tf in folder_path.glob("*.txt") if tf.is_file() and re.match(r"^(?:chương|chuong)\s*\d+", tf.stem, re.IGNORECASE)]
-        if not txt_files:
-            txt_files = [tf for tf in folder_path.glob("*.txt") if tf.is_file()]
-            
-        with zipfile.ZipFile(zip_file, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-            for tf in txt_files:
-                zf.write(tf, arcname=tf.name)
-        
-        ascii_name = re.sub(r'[^\x20-\x7E]', '_', zip_file.name)
-        encoded_name = quote(zip_file.name)
-        headers = {
-            "Content-Disposition": f'attachment; filename="{ascii_name}"; filename*=UTF-8\'\'{encoded_name}'
-        }
-        return FileResponse(path=zip_file, media_type="application/zip", headers=headers)
+        try:
+            zip_file = _build_chapters_zip(folder_name)
+        except FileNotFoundError as e:
+            raise HTTPException(status_code=404, detail=str(e))
+        return FileResponse(path=zip_file, media_type="application/zip", headers=_content_disposition_headers(zip_file.name))
 
     @app.get("/api/files")
     async def list_files():
-        results = []
-        if DOWNLOAD_DIR.exists():
-            for entry in sorted(DOWNLOAD_DIR.iterdir(), key=os.path.getmtime, reverse=True):
-                if entry.is_dir() and not entry.name.startswith("."):
-                    story_name = entry.name
-                    epubs = sorted([f for f in entry.glob("*.epub") if f.is_file()], key=lambda x: x.name)
-                    epub_zips = [f for f in entry.glob("*.zip") if f.is_file() and "epub" in f.name.lower()]
-                    chapter_files = [f for f in entry.glob("*.txt") if f.is_file() and re.match(r"^(?:chương|chuong)\s*\d+", f.stem, re.IGNORECASE)]
-                    merged_txts = [f for f in entry.glob("*.txt") if f.is_file() and not re.match(r"^(?:chương|chuong)\s*\d+", f.stem, re.IGNORECASE)]
-                    
-                    total_size = sum(f.stat().st_size for f in entry.iterdir() if f.is_file())
-                    latest_mtime = entry.stat().st_mtime
-                    
-                    results.append({
-                        "name": story_name,
-                        "format": "story",
-                        "size": total_size,
-                        "mtime": latest_mtime,
-                        "chapter_count": len(chapter_files),
-                        "has_epub": len(epubs) > 0,
-                        "epub_count": len(epubs),
-                        "epub_name": epubs[0].name if epubs else None,
-                        "epub_size": epubs[0].stat().st_size if epubs else None,
-                        "epub_url": f"/api/files/{quote(story_name)}/{quote(epub_zips[0].name)}" if epub_zips else (f"/api/files/{quote(story_name)}/{quote(epubs[0].name)}" if epubs else f"/api/export_epub/{quote(story_name)}"),
-                        "epubs": [{"name": f.name, "size": f.stat().st_size, "url": f"/api/files/{quote(story_name)}/{quote(f.name)}"} for f in epubs],
-                        "has_txt": len(merged_txts) > 0,
-                        "txt_name": merged_txts[0].name if merged_txts else None,
-                        "txt_size": merged_txts[0].stat().st_size if merged_txts else None,
-                        "txt_url": f"/api/files/{quote(story_name)}/{quote(merged_txts[0].name)}" if merged_txts else f"/api/export_txt/{quote(story_name)}",
-                        "has_chapters": len(chapter_files) > 0,
-                        "zip_url": f"/api/export_zip/{quote(story_name)}"
-                    })
-                elif entry.is_file() and entry.suffix.lower() in [".epub", ".txt", ".zip"]:
-                    stat = entry.stat()
-                    results.append({
-                        "name": entry.name,
-                        "format": entry.suffix.lstrip(".").lower(),
-                        "size": stat.st_size,
-                        "mtime": stat.st_mtime,
-                        "url": f"/api/files/{quote(entry.name)}"
-                    })
-        return {"files": results}
+        return {"files": _list_download_files()}
 
     @app.get("/api/files/{file_path:path}")
     async def download_file(file_path: str):
@@ -568,27 +567,7 @@ class BuiltinHandler(SimpleHTTPRequestHandler):
             return
 
         if path == "/api/files":
-            results = []
-            if DOWNLOAD_DIR.exists():
-                for f in sorted(DOWNLOAD_DIR.iterdir(), key=os.path.getmtime, reverse=True):
-                    if f.is_file() and f.suffix.lower() in [".epub", ".txt", ".zip"]:
-                        results.append({
-                            "name": f.name,
-                            "format": f.suffix.lstrip(".").lower(),
-                            "size": f.stat().st_size,
-                            "url": f"/api/files/{f.name}"
-                        })
-                    elif f.is_dir() and not f.name.startswith("."):
-                        txt_files = [tf for tf in f.glob("*.txt") if tf.is_file()]
-                        if txt_files:
-                            results.append({
-                                "name": f.name,
-                                "format": "folder",
-                                "size": sum(tf.stat().st_size for tf in txt_files),
-                                "count": len(txt_files),
-                                "url": f"/api/open_folder?name={quote(f.name)}"
-                            })
-            data = json.dumps({"files": results}, ensure_ascii=False).encode("utf-8")
+            data = json.dumps({"files": _list_download_files()}, ensure_ascii=False).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
@@ -596,22 +575,46 @@ class BuiltinHandler(SimpleHTTPRequestHandler):
             self.wfile.write(data)
             return
 
+        if path.startswith("/api/export_epub/") or path.startswith("/api/export_txt/") or path.startswith("/api/export_zip/"):
+            try:
+                if path.startswith("/api/export_epub/"):
+                    target_file = _build_merged_epub(path[17:])
+                    mime = "application/epub+zip"
+                elif path.startswith("/api/export_txt/"):
+                    target_file = _build_merged_txt(path[16:])
+                    mime = "text/plain; charset=utf-8"
+                else:
+                    target_file = _build_chapters_zip(path[16:])
+                    mime = "application/zip"
+                content = target_file.read_bytes()
+                hdrs = _content_disposition_headers(target_file.name)
+                self.send_response(200)
+                self.send_header("Content-Type", mime)
+                self.send_header("Content-Disposition", hdrs["Content-Disposition"])
+                self.send_header("Content-Length", str(len(content)))
+                self.end_headers()
+                self.wfile.write(content)
+            except FileNotFoundError:
+                self.send_error(404, "Folder not found")
+            except ValueError as e:
+                self.send_error(400, str(e))
+            return
+
         if path.startswith("/api/files/"):
             fname = unquote(path[11:])
-            target = DOWNLOAD_DIR / fname
-            if target.exists() and target.is_file():
+            target = (DOWNLOAD_DIR / fname).resolve()
+            if str(target).startswith(str(DOWNLOAD_DIR.resolve())) and target.exists() and target.is_file():
                 content = target.read_bytes()
-                if fname.endswith(".epub"):
+                if target.name.endswith(".epub"):
                     mime = "application/epub+zip"
-                elif fname.endswith(".zip"):
+                elif target.name.endswith(".zip"):
                     mime = "application/zip"
                 else:
                     mime = "text/plain; charset=utf-8"
-                ascii_name = re.sub(r'[^\x20-\x7E]', '_', fname)
-                encoded_name = quote(fname)
+                hdrs = _content_disposition_headers(target.name)
                 self.send_response(200)
                 self.send_header("Content-Type", mime)
-                self.send_header("Content-Disposition", f'attachment; filename="{ascii_name}"; filename*=UTF-8\'\'{encoded_name}')
+                self.send_header("Content-Disposition", hdrs["Content-Disposition"])
                 self.send_header("Content-Length", str(len(content)))
                 self.end_headers()
                 self.wfile.write(content)

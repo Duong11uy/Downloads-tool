@@ -22,7 +22,9 @@ NOISE_PATTERNS = [
 
 COMPILED_NOISE = [re.compile(p, re.IGNORECASE) for p in NOISE_PATTERNS]
 
-SEPARATOR_CHARS = set("-—–*=_~#+•★✦✧·/\\|")
+SEPARATOR_CHARS = set("-—–*=_~#+•★✦✧·/\\|─━│┃┄┅┆┇┈┉┊┋═║－＝＊～＿◇◆○●□■△▲▼▽❖※")
+INLINE_SEPARATOR_RE = re.compile(r"[=\-\*—–_~#─═━┄┅┈┉•★✦✧·－＝＊～＿]{3,}")
+ZERO_WIDTH_RE = re.compile(r"[\u200b\u200c\u200d\ufeff\xad]")
 
 
 def is_divider_or_separator(text: str) -> bool:
@@ -71,12 +73,14 @@ def clean_text_paragraph(text: str) -> str:
     # Normalize unicode to NFC (Vietnamese standard)
     text = unicodedata.normalize("NFC", text)
     
-    # Replace weird spaces and tabs
+    # Remove invisible zero-width chars and normalize spaces
+    text = ZERO_WIDTH_RE.sub("", text)
     text = text.replace("\u00a0", " ").replace("\u3000", " ")
+    text = INLINE_SEPARATOR_RE.sub(" ", text)
     text = re.sub(r"[ \t]+", " ", text).strip()
     
     # Check if this paragraph is a separator/divider line of special characters (e.g. -------------, **********)
-    if is_divider_or_separator(text):
+    if not text or is_divider_or_separator(text):
         return ""
     
     # Check against noise patterns
@@ -146,7 +150,7 @@ def strip_leading_chapter_titles(paragraphs: List[str], title: str = "", chapter
         # 2. Matches "Chương <digits>[: -.] <optional_text>" (<= 150 chars)
         # Handles any number, e.g. "Chương 98: Vây giết", "Chương 99", "Chương 98 - ...", "Hồi 98: ..."
         if len(p) < 150 and re.match(
-            r"^(?:Chương|Hồi|Tiết|Quyển|C|Chap|Chapter)\s*\d+[\s:.-]*.*$",
+            r"^(?:Chương|Chuong|Hồi|Tiết|Quyển|Chap|Chapter|Ch\.?|C)\s*(?:thứ\s*)?\d+[\s:.\-–—]*.*$",
             p,
             re.IGNORECASE
         ):

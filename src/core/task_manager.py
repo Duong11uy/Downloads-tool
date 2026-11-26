@@ -6,13 +6,11 @@ import queue
 import random
 import threading
 import uuid
-import zipfile
 from typing import Dict, Any, List, Optional
 from urllib.parse import quote
 from src.core.config import DEFAULT_CONCURRENCY, DOWNLOAD_DIR
 from src.scraper.base import BaseScraperSession
 from src.scraper.site_parser import SiteParserManager, normalize_novel_url
-from src.scraper.cleaner import sanitize_filename
 from src.builders.txt_builder import TxtBuilder
 from src.builders.epub_builder import EpubBuilder
 
@@ -389,40 +387,19 @@ class TaskManager:
                     })
 
                 if fmt in ["epub", "both"]:
-                    task.current_chapter = f"Đang đóng gói sách điện tử EPUB (chia mỗi phần 50 chương)..."
+                    task.current_chapter = "Đang đóng gói sách điện tử EPUB (gộp mỗi phần 50 chương)..."
                     task.progress = 98.0
                     task.emit_event()
-                    epub_paths = await asyncio.to_thread(
-                        EpubBuilder.build_multi_parts, novel_info, ordered_chapters, cover_bytes, story_dir, 50
+                    epub_path = await asyncio.to_thread(
+                        EpubBuilder.build, novel_info, ordered_chapters, cover_bytes, story_dir, 50
                     )
-
-                    # If multiple EPUB parts are created, create a ZIP file of all EPUB parts for convenient 1-click download
-                    if len(epub_paths) > 1:
-                        raw_title = novel_info.get("title", "Truyen").strip()
-                        zip_name = sanitize_filename(f"{raw_title} - Trọn bộ EPUB ({len(epub_paths)} phần)") + ".zip"
-                        epub_zip_path = story_dir / zip_name
-                        with zipfile.ZipFile(epub_zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-                            for ep in epub_paths:
-                                zf.write(ep, arcname=ep.name)
-
-                        generated_files.append({
-                            "name": epub_zip_path.name,
-                            "story": story_dir.name,
-                            "format": "zip",
-                            "is_epub_bundle": True,
-                            "size": epub_zip_path.stat().st_size,
-                            "count": len(epub_paths),
-                            "url": f"/api/files/{quote(story_dir.name)}/{quote(epub_zip_path.name)}"
-                        })
-
-                    for ep in epub_paths:
-                        generated_files.append({
-                            "name": ep.name,
-                            "story": story_dir.name,
-                            "format": "epub",
-                            "size": ep.stat().st_size,
-                            "url": f"/api/files/{quote(story_dir.name)}/{quote(ep.name)}"
-                        })
+                    generated_files.append({
+                        "name": epub_path.name,
+                        "story": story_dir.name,
+                        "format": "epub",
+                        "size": epub_path.stat().st_size,
+                        "url": f"/api/files/{quote(story_dir.name)}/{quote(epub_path.name)}"
+                    })
 
                 task.files = generated_files
                 task.status = "completed"

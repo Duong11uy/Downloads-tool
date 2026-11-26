@@ -1,4 +1,4 @@
-# PowerShell Launcher for Web Novel Downloader
+﻿# PowerShell Launcher for Web Novel Downloader
 Set-Location -Path $PSScriptRoot
 
 Write-Host "===================================================" -ForegroundColor Cyan
@@ -44,13 +44,10 @@ if (Test-Path "venv\Scripts\python.exe") {
 }
 
 Write-Host "[*] Trinh thong dich: $venvPython" -ForegroundColor Gray
-Write-Host "[*] Dang kiem tra va cai dat thu vien..." -ForegroundColor Yellow
-
-try {
-    & $venvPython -m pip install -r requirements.txt
-} catch {
-    Write-Host "[Canh bao] Dang cai dat cac thu vien cot loi..." -ForegroundColor Yellow
-    & $venvPython -m pip install fastapi uvicorn httpx beautifulsoup4 lxml requests pydantic python-multipart
+& $venvPython -c "import httpx, bs4, requests" 2>$null
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "[*] Dang cai dat cac thu vien cot loi..." -ForegroundColor Yellow
+    & $venvPython -m pip install beautifulsoup4 requests httpx
 }
 
 Write-Host "`n===================================================" -ForegroundColor Cyan

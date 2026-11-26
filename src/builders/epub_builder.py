@@ -1,11 +1,15 @@
 import html
 import uuid
 import zipfile
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, Any, List, Optional
 from src.core.config import DOWNLOAD_DIR
-from src.scraper.cleaner import sanitize_filename, strip_leading_chapter_titles
+from src.scraper.cleaner import (
+    clean_chapter_content,
+    sanitize_filename,
+    strip_leading_chapter_titles,
+)
 
 CSS_CONTENT = """
 @charset "utf-8";
@@ -62,7 +66,8 @@ CONTAINER_XML = """<?xml version="1.0" encoding="UTF-8"?>
 class EpubBuilder:
     """
     Pure Python EPUB3 Generator complying with Open Container Format (OCF).
-    Guarantees compatibility with Kindle, Kobo, Apple Books, and Android readers.
+    Merges chapters into continuous 50-chapter parts (without per-chapter headings)
+    inside a single EPUB file.
     """
 
     @staticmethod
@@ -71,14 +76,16 @@ class EpubBuilder:
         chapters: List[Dict[str, Any]],
         cover_bytes: Optional[bytes] = None,
         output_dir: Path = DOWNLOAD_DIR,
-        part_num: Optional[int] = None,
-        total_parts: Optional[int] = None
+        chunk_size: int = 50,
     ) -> Path:
+        """
+        Build a single EPUB file where every `chunk_size` chapters (default 50)
+        are merged into one continuous part without individual chapter titles.
+        """
         output_dir.mkdir(parents=True, exist_ok=True)
         raw_title = novel_info.get("title", "Truyen").strip()
         author = novel_info.get("author", "Khong ro").strip()
 
-        # Determine chapter range for filename and title
         if chapters:
             first_idx = chapters[0].get("index", 1)
             last_idx = chapters[-1].get("index", first_idx)
@@ -86,17 +93,42 @@ class EpubBuilder:
         else:
             range_suffix = ""
 
-        if part_num is not None:
-            part_str = f"Phần {part_num:02d}"
-            display_title = f"{raw_title} - {part_str} {range_suffix}".strip()
-        else:
-            display_title = f"{raw_title} {range_suffix}".strip() if range_suffix else raw_title
-
+        display_title = f"{raw_title} {range_suffix}".strip() if range_suffix else raw_title
         safe_title = sanitize_filename(display_title)
         epub_path = output_dir / f"{safe_title}.epub"
 
         book_id = f"urn:uuid:{uuid.uuid4()}"
-        modified_date = datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")
+        modified_date = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        if not chapters:
+            chunks: List[List[Dict[str, Any]]] = []
+        elif chunk_size <= 0:
+            chunks = [chapters]
+        else:
+            chunks = [chapters[i:i + chunk_size] for i in range(0, len(chapters), chunk_size)]
+
+        parts: List[Dict[str, Any]] = []
+        for part_idx, chunk in enumerate(chunks, start=1):
+            p_first = chunk[0].get("index", 1)
+            p_last = chunk[-1].get("index", p_first)
+            p_range = f"Chương {p_first}" if p_first == p_last else f"Chương {p_first}-{p_last}"
+            part_title = f"Phần {part_idx} ({p_range})"
+
+            part_paragraphs: List[str] = []
+            for ch in chunk:
+                ch_title = ch.get("title", f"Chương {ch.get('index', '')}")
+                paras = clean_chapter_content(ch.get("paragraphs", []))
+                paras = strip_leading_chapter_titles(
+                    paras, title=ch_title, chapter_index=ch.get("index", 0)
+                )
+                part_paragraphs.extend(paras)
+
+            parts.append({
+                "id": f"part_{part_idx:04d}",
+                "href": f"part_{part_idx:04d}.xhtml",
+                "title": part_title,
+                "paragraphs": part_paragraphs,
+            })
 
         with zipfile.ZipFile(epub_path, "w", zipfile.ZIP_DEFLATED) as zip_file:
             # 1. mimetype (Must be uncompressed at the beginning)
@@ -130,33 +162,29 @@ class EpubBuilder:
 </html>"""
                 zip_file.writestr("OEBPS/cover.xhtml", cover_html)
 
-            # 5. Chapters XHTML - Directly start with chapter 1
-            for i, ch in enumerate(chapters, start=1):
-                raw_title = ch.get("title", f"Chương {ch.get('index', i)}")
-                ch_title = html.escape(raw_title)
-                ch_paragraphs = ch.get("paragraphs", [])
-                ch_paragraphs = strip_leading_chapter_titles(ch_paragraphs, title=raw_title, chapter_index=ch.get("index", i))
-                p_html = "".join(f"<p>{html.escape(p)}</p>\n" for p in ch_paragraphs)
-
-                ch_content = f"""<?xml version="1.0" encoding="utf-8"?>
+            # 5. Merged Parts XHTML (each part = up to 50 chapters without individual chapter headings)
+            for part in parts:
+                escaped_title = html.escape(part["title"])
+                p_html = "".join(f"<p>{html.escape(p)}</p>\n" for p in part["paragraphs"])
+                part_content = f"""<?xml version="1.0" encoding="utf-8"?>
 <!DOCTYPE html>
 <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
 <head>
-    <title>{ch_title}</title>
+    <title>{escaped_title}</title>
     <link rel="stylesheet" type="text/css" href="style.css"/>
 </head>
 <body>
-    <h2>{ch_title}</h2>
+    <h2>{escaped_title}</h2>
     {p_html}
 </body>
 </html>"""
-                zip_file.writestr(f"OEBPS/chapter_{i:04d}.xhtml", ch_content)
+                zip_file.writestr(f"OEBPS/{part['href']}", part_content)
 
             # 6. Navigation document (nav.xhtml - EPUB3 requirement)
-            nav_items = []
-            for i, ch in enumerate(chapters, start=1):
-                ch_title = html.escape(ch.get("title", f"Chương {ch.get('index', i)}"))
-                nav_items.append(f'<li><a href="chapter_{i:04d}.xhtml">{ch_title}</a></li>')
+            nav_items = [
+                f'<li><a href="{part["href"]}">{html.escape(part["title"])}</a></li>'
+                for part in parts
+            ]
             nav_list_html = "\n        ".join(nav_items)
 
             nav_html = f"""<?xml version="1.0" encoding="utf-8"?>
@@ -179,14 +207,11 @@ class EpubBuilder:
 
             # 7. NCX Table of Contents (toc.ncx - EPUB2/Kindle fallback)
             ncx_navpoints = []
-            ncx_playorder = 0
-            for i, ch in enumerate(chapters, start=1):
-                ncx_playorder += 1
-                ch_title = html.escape(ch.get("title", f"Chương {ch.get('index', i)}"))
+            for order, part in enumerate(parts, start=1):
                 ncx_navpoints.append(f"""
-    <navPoint id="navpoint-{ncx_playorder}" playOrder="{ncx_playorder}">
-        <navLabel><text>{ch_title}</text></navLabel>
-        <content src="chapter_{i:04d}.xhtml"/>
+    <navPoint id="navpoint-{order}" playOrder="{order}">
+        <navLabel><text>{html.escape(part["title"])}</text></navLabel>
+        <content src="{part["href"]}"/>
     </navPoint>""")
             ncx_points_str = "".join(ncx_navpoints)
 
@@ -220,14 +245,13 @@ class EpubBuilder:
                 manifest_items.insert(1, '<item id="cover" href="cover.xhtml" media-type="application/xhtml+xml"/>')
                 spine_items.append('<itemref idref="cover"/>')
 
-            for i in range(1, len(chapters) + 1):
-                manifest_items.append(f'<item id="chapter_{i:04d}" href="chapter_{i:04d}.xhtml" media-type="application/xhtml+xml"/>')
-                spine_items.append(f'<itemref idref="chapter_{i:04d}"/>')
+            for part in parts:
+                manifest_items.append(f'<item id="{part["id"]}" href="{part["href"]}" media-type="application/xhtml+xml"/>')
+                spine_items.append(f'<itemref idref="{part["id"]}"/>')
 
             manifest_str = "\n        ".join(manifest_items)
             spine_str = "\n        ".join(spine_items)
-
-            cover_meta = f'<meta name="cover" content="cover-img"/>' if has_cover else ""
+            cover_meta = '<meta name="cover" content="cover-img"/>' if has_cover else ""
 
             opf_content = f"""<?xml version="1.0" encoding="utf-8"?>
 <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="BookID">
@@ -249,38 +273,3 @@ class EpubBuilder:
             zip_file.writestr("OEBPS/content.opf", opf_content)
 
         return epub_path
-
-    @staticmethod
-    def build_multi_parts(
-        novel_info: Dict[str, Any],
-        chapters: List[Dict[str, Any]],
-        cover_bytes: Optional[bytes] = None,
-        output_dir: Path = DOWNLOAD_DIR,
-        chunk_size: int = 50
-    ) -> List[Path]:
-        """
-        Split chapters into multiple EPUB volumes/parts (each chunk_size chapters, default 50).
-        Returns a list of Paths to generated EPUB files.
-        """
-        if not chapters:
-            return []
-
-        if chunk_size <= 0:
-            return [EpubBuilder.build(novel_info, chapters, cover_bytes, output_dir)]
-
-        chunks = [chapters[i:i + chunk_size] for i in range(0, len(chapters), chunk_size)]
-        total_parts = len(chunks)
-
-        generated_epubs: List[Path] = []
-        for idx, chunk in enumerate(chunks, start=1):
-            part_path = EpubBuilder.build(
-                novel_info=novel_info,
-                chapters=chunk,
-                cover_bytes=cover_bytes,
-                output_dir=output_dir,
-                part_num=idx,
-                total_parts=total_parts
-            )
-            generated_epubs.append(part_path)
-
-        return generated_epubs

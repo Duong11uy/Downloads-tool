@@ -3,7 +3,7 @@ import re
 from pathlib import Path
 from typing import Dict, Any, List, Optional
 from src.core.config import DOWNLOAD_DIR
-from src.scraper.cleaner import sanitize_filename, strip_leading_chapter_titles
+from src.scraper.cleaner import clean_chapter_content, sanitize_filename, strip_leading_chapter_titles
 
 logger = logging.getLogger("builders.txt")
 
@@ -50,9 +50,12 @@ class TxtBuilder:
             if not non_empty:
                 return None
             title = non_empty[0]
-            paragraphs = non_empty[1:]
+            raw_paragraphs = non_empty[1:]
             # Ignore files that only contain error messages
-            if not paragraphs or all(p.startswith("[Lỗi") for p in paragraphs):
+            if not raw_paragraphs or all(p.startswith("[Lỗi") for p in raw_paragraphs):
+                return None
+            paragraphs = clean_chapter_content(raw_paragraphs)
+            if not paragraphs:
                 return None
             return {
                 "index": chapter_index,
@@ -88,7 +91,7 @@ class TxtBuilder:
         file_path = story_dir / f"{safe_ch_filename}.txt"
 
         lines = [ch_title, ""]
-        paragraphs = chapter.get("paragraphs", [])
+        paragraphs = clean_chapter_content(chapter.get("paragraphs", []))
         paragraphs = strip_leading_chapter_titles(paragraphs, title=ch_title, chapter_index=idx)
         for p in paragraphs:
             p_clean = p.strip()
@@ -134,7 +137,7 @@ class TxtBuilder:
                 f.write(f"{ch_title}\n\n")
 
                 # Paragraphs of content
-                paragraphs = ch.get("paragraphs", [])
+                paragraphs = clean_chapter_content(ch.get("paragraphs", []))
                 paragraphs = strip_leading_chapter_titles(paragraphs, title=ch_title, chapter_index=ch.get("index", i + 1))
                 for p in paragraphs:
                     p_clean = p.strip()
